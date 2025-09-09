@@ -1,0 +1,104 @@
+import gradio as gr
+import torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+# Set up the model name and device
+model_name = "ibm-granite/granite-3.3-2b-base"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+
+# Load tokenizer and model once outside the main function
+print("Loading model and tokenizer...")
+try:
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name,
+        device_map="auto",
+        torch_dtype=torch.bfloat16,
+    )
+    print("Model and tokenizer loaded successfully.")
+except Exception as e:
+    print(f"Error loading model or tokenizer: {e}")
+    print("Please ensure you have a GPU runtime enabled and the correct libraries installed.")
+    tokenizer, model = None, None
+
+# --- Chatbot Logic and Financial Functions ---
+def generate_response(prompt, user_type):
+    """
+    Generates a response from the LLM based on the user's prompt and type.
+    """
+    if not model or not tokenizer:
+        return "Model not loaded. Please check the setup and try again."
+
+    # Adjust the prompt based on the user's type to simulate demographic awareness
+    if user_type == "student":
+        system_message = "You are a friendly and encouraging financial tutor for students. Provide simple, clear advice. "
+    elif user_type == "professional":
+        system_message = "You are a professional and concise financial advisor. Provide direct, actionable insights. "
+    else:
+        system_message = "You are a helpful personal finance chatbot. "
+    
+    # Simple canned responses for a hackathon demo
+    if "budget" in prompt.lower():
+        return "Based on your recent transactions, here is a budget summary:\n\n- **Spending:** 40% on rent, 30% on food, 15% on entertainment, 15% on savings.\n- **Insight:** Your food expenses are high. Consider meal planning to save up to 20% on your grocery bill.\n- **Suggestion:** Allocate an extra 5% to your savings goal. "
+    elif "taxes" in prompt.lower():
+        return "Taxes can be complex! In general, consider maximizing contributions to tax-advantaged accounts like a Roth IRA or 401(k) to lower your taxable income. For more specific advice, please consult a tax professional. "
+    elif "investments" in prompt.lower():
+        return "Investing is a powerful way to grow your wealth. A simple starting strategy is to invest in a low-cost, diversified index fund, which provides exposure to the entire market. "
+
+    # If no canned response, generate one with the LLM
+    full_prompt = f"{system_message}{prompt}"
+    inputs = tokenizer(full_prompt, return_tensors="pt").to(device)
+    
+    with torch.no_grad():
+        outputs = model.generate(**inputs, max_new_tokens=200, do_sample=True, top_k=50, top_p=0.95, pad_token_id=tokenizer.eos_token_id)
+    
+    response = tokenizer.decode(outputs[0], skip_special_tokens=True)
+    
+    # Post-process the response to remove the initial prompt and make it clean
+    if response.startswith(full_prompt):
+        response = response[len(full_prompt):].strip()
+        
+    return response
+
+# --- Gradio Interface ---
+with gr.Blocks(theme=gr.themes.Soft()) as demo:
+    gr.Markdown(
+        """
+        # 💰 Personal Finance Chatbot
+        Your intelligent guide for savings, taxes, and investments.
+
+        **Please select your user type below to get started.**
+        """
+    )
+
+    user_type_radio = gr.Radio(
+        ["Student", "Professional"],
+        label="User Type",
+        info="This will adapt the chatbot's tone and complexity."
+    )
+    
+    chatbot = gr.Chatbot(height=500)
+    msg = gr.Textbox(
+        label="Chat with the bot",
+        placeholder="e.g., How can I start saving for retirement?"
+    )
+    clear_btn = gr.Button("Clear")
+
+    def respond(message, chat_history, user_type):
+        if not user_type:
+            yield chat_history + [[message, "Please select your user type first!"]]
+            return
+
+        # Simple pre-processing for chat history to pass a clean prompt to the LLM
+        prompt = message
+        
+        # Get the response
+        bot_message = generate_response(prompt, user_type.lower())
+        chat_history.append([message, bot_message])
+        
+        yield chat_history
+
+    msg.submit(respond, [msg, chatbot, user_type_radio], chatbot, queue=False).then(lambda: "", None, msg)
+    clear_btn.click(lambda: None, None, chatbot, queue=False)
+
+demo.launch(share=True)
